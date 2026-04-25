@@ -292,7 +292,7 @@ function onVisibleRangeChanged(e) {
   if (slide == null) slide = findSlideNumber(doc, top);
   if (slide == null) return;
   if (slide === lastSentSlide) return;
-  vlog('viewport', { top: visible.start.line, ref: refLine, slide });
+  vlog('viewport', { top: visible.start.line, mid, slide });
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => jumpToSlide(slide), getConfig().debounceMs);
 }
