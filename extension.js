@@ -270,6 +270,24 @@ function syncFromEditor(editor, source) {
   jumpToSlide(slide);
 }
 
+function onVisibleRangeChanged(e) {
+  if (e.textEditor.document.uri.scheme !== 'file') return;
+  if (Date.now() < suppressUntil) return;
+  if (!getConfig().autoSync) return;
+  if (e.textEditor.document.languageId !== 'markdown') return;
+  const visible = e.textEditor.visibleRanges[0];
+  if (!visible) return;
+  // Use a few lines below the top so the "active" section is the one whose
+  // body the user is actually looking at, not a heading still scrolling out.
+  const refLine = Math.min(visible.start.line + 3, visible.end.line);
+  const slide = findSlideNumber(e.textEditor.document, refLine);
+  if (slide == null) return;
+  if (slide === lastSentSlide) return;
+  vlog('viewport', { top: visible.start.line, ref: refLine, slide });
+  if (debounceTimer) clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => jumpToSlide(slide), getConfig().debounceMs);
+}
+
 function onCursorMoved(e) {
   if (e.textEditor.document.uri.scheme !== 'file') return;
   if (Date.now() < suppressUntil) return;
@@ -337,6 +355,7 @@ function activate(context) {
     output,
     statusBar,
     vscode.window.onDidChangeTextEditorSelection(onCursorMoved),
+    vscode.window.onDidChangeTextEditorVisibleRanges(onVisibleRangeChanged),
     vscode.workspace.onDidChangeTextDocument(e => {
       if (e.document.languageId === 'typst') slideMapCache.delete(e.document.uri.fsPath);
     }),
