@@ -214,6 +214,8 @@ function syncFromEditor(editor, source) {
 }
 
 function onCursorMoved(e) {
+  // Skip non-file editors (output channels, etc.) — they flood and feedback-loop
+  if (e.textEditor.document.uri.scheme !== 'file') return;
   const lang = e.textEditor.document.languageId;
   const file = path.basename(e.textEditor.document.uri.fsPath || '');
   log('selection', { lang, file, line: e.textEditor.selection.active.line, kind: e.kind });
