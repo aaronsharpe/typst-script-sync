@@ -277,10 +277,19 @@ function onVisibleRangeChanged(e) {
   if (e.textEditor.document.languageId !== 'markdown') return;
   const visible = e.textEditor.visibleRanges[0];
   if (!visible) return;
-  // Use a few lines below the top so the "active" section is the one whose
-  // body the user is actually looking at, not a heading still scrolling out.
-  const refLine = Math.min(visible.start.line + 3, visible.end.line);
-  const slide = findSlideNumber(e.textEditor.document, refLine);
+  // Pick the deepest `## N.` heading whose line is visible at or above the
+  // upper half of the viewport — i.e., the section whose top has scrolled
+  // into view. Falls back to walking back from the top of the viewport.
+  const doc = e.textEditor.document;
+  const re = new RegExp(getConfig().headingPattern);
+  const top = visible.start.line;
+  const mid = Math.floor((visible.start.line + visible.end.line) / 2);
+  let slide = null;
+  for (let i = mid; i >= top; i--) {
+    const m = doc.lineAt(i).text.match(re);
+    if (m) { slide = parseInt(m[1], 10); break; }
+  }
+  if (slide == null) slide = findSlideNumber(doc, top);
   if (slide == null) return;
   if (slide === lastSentSlide) return;
   vlog('viewport', { top: visible.start.line, ref: refLine, slide });
