@@ -50,6 +50,11 @@
           "type": "string",
           "default": "",
           "description": "Path to the .typ slide deck (absolute or relative to the workspace folder). If blank, auto-detects a .typ file in the same folder as the markdown."
+        },
+        "typstScriptSync.verbose": {
+          "type": "boolean",
+          "default": false,
+          "description": "Log every cursor event and sync attempt. Off by default; turn on for debugging."
         }
       }
     }

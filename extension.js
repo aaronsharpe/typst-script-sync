@@ -16,6 +16,10 @@ function log(...parts) {
   output.appendLine(`[${ts}] ${parts.map(p => typeof p === 'string' ? p : JSON.stringify(p)).join(' ')}`);
 }
 
+function vlog(...parts) {
+  if (getConfig().verbose) log(...parts);
+}
+
 function getConfig() {
   const c = vscode.workspace.getConfiguration('typstScriptSync');
   return {
@@ -23,6 +27,7 @@ function getConfig() {
     debounceMs: c.get('debounceMs', 150),
     headingPattern: c.get('headingPattern', '^#{1,6}\\s+(\\d+)\\.'),
     typstFile: c.get('typstFile', ''),
+    verbose: c.get('verbose', false),
   };
 }
 
@@ -109,7 +114,7 @@ function getSlideMap(doc) {
   const parsed = parseSlideMap(doc.getText());
   const entry = { version: doc.version, slideLines: parsed.slideLines, slideLetNames: parsed.slideLetNames };
   slideMapCache.set(fsPath, entry);
-  log('parsed', fsPath, `(${parsed.slideLines.length} slides; let-slides: ${parsed.slideLetNames.join(',') || 'none'})`);
+  vlog('parsed', fsPath, `(${parsed.slideLines.length} slides; let-slides: ${parsed.slideLetNames.join(',') || 'none'})`);
   return entry;
 }
 
@@ -160,48 +165,38 @@ function findSlideNumber(document, line) {
 }
 
 async function jumpToSlide(slide) {
-  if (slide === lastSentSlide) {
-    log('skip', { slide, reason: 'unchanged' });
-    return;
-  }
+  if (slide === lastSentSlide) { vlog('skip', { slide, reason: 'unchanged' }); return; }
   const md = vscode.window.activeTextEditor?.document;
-  if (!md) { log('skip', 'no active doc'); return; }
+  if (!md) return;
 
-  // Try direct preview scroll first via revealDocument({position:{page_no,x,y}}).
-  // This avoids focus-steals; if it actually scrolls the preview, we're done.
   try {
     await vscode.commands.executeCommand('typst-preview.revealDocument', {
       position: { page_no: slide, x: 0, y: 0 },
     });
-    log('revealDocument page_no', slide);
+    vlog('revealDocument', slide);
   } catch (e) {
     log('revealDocument failed', e.message || e);
   }
 
-  // Also move the main.typ cursor as a backup mechanism (works for users who
-  // have set typst-preview.scrollSync permissively, and keeps the .typ editor
-  // in step with the markdown for direct editing).
   const typUri = await resolveTypstUri(md);
   if (!typUri) {
     setStatus('no .typ', 'No .typ file found alongside this markdown');
-    log('no typst file alongside', md.uri.fsPath);
     return;
   }
   const editor = await ensureTypstEditor(typUri);
   const map = getSlideMap(editor.document);
   if (slide < 1 || slide > map.slideLines.length) {
-    log('out of range', { slide, total: map.slideLines.length });
     setStatus(`slide ${slide}?`, `Slide ${slide} not found in ${path.basename(typUri.fsPath)} (only ${map.slideLines.length} slides)`);
     return;
   }
   const targetLine = map.slideLines[slide - 1];
   const pos = new vscode.Position(targetLine, 0);
-  suppressUntil = Date.now() + 400; // ignore the echo from this programmatic move
+  suppressUntil = Date.now() + 400;
   editor.selection = new vscode.Selection(pos, pos);
   editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
   lastSentSlide = slide;
   setStatus(`slide ${slide}`, `→ ${path.basename(typUri.fsPath)}:${targetLine + 1}`);
-  log('cursor', { slide, line: targetLine });
+  vlog('md→typ', { slide, line: targetLine });
 }
 
 // Reverse direction: cursor moved in main.typ → set markdown cursor at the
@@ -245,22 +240,22 @@ async function syncMarkdownToTypstCursor(typEditor) {
   for (let i = 0; i < map.slideLines.length; i++) {
     if (map.slideLines[i] <= cursorLine) slide = i + 1; else break;
   }
-  if (slide < 1) { log('typ→md: cursor before first slide'); return; }
-  if (slide === lastSyncedMdSlide) { log('typ→md skip', { slide, reason: 'unchanged' }); return; }
+  if (slide < 1) return;
+  if (slide === lastSyncedMdSlide) { vlog('typ→md skip', { slide, reason: 'unchanged' }); return; }
 
   const typUri = typEditor.document.uri;
   const mdEditor = await findMarkdownEditor(typUri);
-  if (!mdEditor) { log('typ→md: no .md editor found'); return; }
+  if (!mdEditor) return;
   const headingLine = findScriptHeadingLine(mdEditor.document, slide);
-  if (headingLine == null) { log('typ→md: no `## N.` for slide', slide); return; }
+  if (headingLine == null) return;
 
   const pos = new vscode.Position(headingLine, 0);
-  suppressUntil = Date.now() + 400; // ignore the echo
+  suppressUntil = Date.now() + 400;
   mdEditor.selection = new vscode.Selection(pos, pos);
   mdEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
   lastSyncedMdSlide = slide;
   setStatus(`slide ${slide}`, `← ${path.basename(typUri.fsPath)}:${cursorLine + 1}`);
-  log('typ→md', { slide, mdLine: headingLine });
+  vlog('typ→md', { slide, mdLine: headingLine });
 }
 
 function syncFromEditor(editor, source) {
@@ -271,18 +266,16 @@ function syncFromEditor(editor, source) {
     setStatus('idle', 'No `## N.` heading above cursor');
     return;
   }
-  log('detected', { source, line: editor.selection.active.line, slide });
+  vlog('detected', { source, line: editor.selection.active.line, slide });
   jumpToSlide(slide);
 }
 
 function onCursorMoved(e) {
-  // Skip non-file editors (output channels, etc.) — they flood and feedback-loop
   if (e.textEditor.document.uri.scheme !== 'file') return;
-  if (Date.now() < suppressUntil) return; // ignore programmatic-move echoes
+  if (Date.now() < suppressUntil) return;
+  if (!getConfig().autoSync) return;
   const lang = e.textEditor.document.languageId;
-  const file = path.basename(e.textEditor.document.uri.fsPath || '');
-  log('selection', { lang, file, line: e.textEditor.selection.active.line, kind: e.kind });
-  if (!getConfig().autoSync) { log('  → autoSync off'); return; }
+  vlog('selection', { lang, file: path.basename(e.textEditor.document.uri.fsPath), line: e.textEditor.selection.active.line, kind: e.kind });
   if (debounceTimer) clearTimeout(debounceTimer);
   if (lang === 'markdown') {
     debounceTimer = setTimeout(() => syncFromEditor(e.textEditor, 'cursor'), getConfig().debounceMs);
