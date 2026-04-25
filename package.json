@@ -22,6 +22,10 @@
       {
         "command": "typstScriptSync.toggle",
         "title": "Typst Script Sync: Toggle auto-sync on cursor move"
+      },
+      {
+        "command": "typstScriptSync.showDiagnostics",
+        "title": "Typst Script Sync: Show diagnostics"
       }
     ],
     "configuration": {
@@ -41,6 +45,11 @@
           "type": "string",
           "default": "^#{1,6}\\s+(\\d+)\\.",
           "description": "Regex matching markdown headings that carry a slide number in capture group 1."
+        },
+        "typstScriptSync.pageOffset": {
+          "type": "number",
+          "default": 0,
+          "description": "Add this offset to N before scrolling. Use -1 if your Tinymist build treats `page` as 0-based."
         }
       }
     }
