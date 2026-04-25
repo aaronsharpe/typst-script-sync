@@ -164,6 +164,21 @@ async function jumpToSlide(slide) {
   }
   const md = vscode.window.activeTextEditor?.document;
   if (!md) { log('skip', 'no active doc'); return; }
+
+  // Try direct preview scroll first via revealDocument({position:{page_no,x,y}}).
+  // This avoids focus-steals; if it actually scrolls the preview, we're done.
+  try {
+    await vscode.commands.executeCommand('typst-preview.revealDocument', {
+      position: { page_no: slide, x: 0, y: 0 },
+    });
+    log('revealDocument page_no', slide);
+  } catch (e) {
+    log('revealDocument failed', e.message || e);
+  }
+
+  // Also move the main.typ cursor as a backup mechanism (works for users who
+  // have set typst-preview.scrollSync permissively, and keeps the .typ editor
+  // in step with the markdown for direct editing).
   const typUri = await resolveTypstUri(md);
   if (!typUri) {
     setStatus('no .typ', 'No .typ file found alongside this markdown');
@@ -183,7 +198,7 @@ async function jumpToSlide(slide) {
   editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
   lastSentSlide = slide;
   setStatus(`slide ${slide}`, `→ ${path.basename(typUri.fsPath)}:${targetLine + 1}`);
-  log('jump', { slide, line: targetLine });
+  log('cursor', { slide, line: targetLine });
 }
 
 function syncFromEditor(editor, source) {
