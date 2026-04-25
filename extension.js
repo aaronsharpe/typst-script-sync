@@ -1,9 +1,12 @@
 const vscode = require('vscode');
+const path = require('path');
+const fs = require('fs');
 
-let lastSentPage = -1;
-let debounceTimer = null;
 let output;
 let statusBar;
+let debounceTimer = null;
+let lastSentSlide = -1;
+const slideMapCache = new Map(); // fsPath → { version, slideLines }
 
 function log(...parts) {
   if (!output) return;
@@ -17,18 +20,8 @@ function getConfig() {
     autoSync: c.get('autoSync', true),
     debounceMs: c.get('debounceMs', 150),
     headingPattern: c.get('headingPattern', '^#{1,6}\\s+(\\d+)\\.'),
-    pageOffset: c.get('pageOffset', 0),
+    typstFile: c.get('typstFile', ''),
   };
-}
-
-function findSlideNumber(document, line) {
-  const re = new RegExp(getConfig().headingPattern);
-  for (let i = line; i >= 0; i--) {
-    const text = document.lineAt(i).text;
-    const m = text.match(re);
-    if (m) return parseInt(m[1], 10);
-  }
-  return null;
 }
 
 function setStatus(text, tooltip) {
@@ -38,95 +31,238 @@ function setStatus(text, tooltip) {
   statusBar.show();
 }
 
-async function isPreviewActive() {
-  try {
-    const state = await vscode.commands.executeCommand('tinymist.doInspectPreviewState');
-    const tasks = state && state.tasks ? state.tasks : [];
-    return tasks.length > 0;
-  } catch {
-    return null; // command not registered → unknown
+// ---- Slide map -------------------------------------------------------------
+
+function escapeRegex(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+/**
+ * Parse a Typst source for slide-producing constructs and return the line
+ * (0-based) where each slide begins. Index = slide number - 1.
+ *
+ * Counts as a slide:
+ *   - `^==\s` headings
+ *   - `^#slide(` calls
+ *   - References `^#NAME\b` to let-bound names whose body contains a `==` or
+ *     `#slide(` (e.g. Touying-style `#let outline-slide = [== Outline ...]`).
+ *
+ * Lines inside `#let NAME = [ ... ]` blocks are skipped (counted only at the
+ * reference site).
+ */
+function parseSlideMap(text) {
+  const lines = text.split('\n');
+  const letBlocks = []; // { name, startLine, endLine, hasSlide }
+
+  // Pass 1: locate let-blocks of the form  #let NAME = [ ... ]
+  let cur = null;
+  let depth = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const L = lines[i];
+    if (!cur) {
+      const m = L.match(/^#let\s+([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*\[/);
+      if (m) {
+        cur = { name: m[1], startLine: i, endLine: -1, hasSlide: false };
+        depth = 0;
+        const after = L.slice(L.indexOf('[') );
+        for (const ch of after) {
+          if (ch === '[') depth++;
+          else if (ch === ']') depth--;
+        }
+        if (depth <= 0) { cur.endLine = i; letBlocks.push(cur); cur = null; depth = 0; }
+      }
+    } else {
+      if (/^\s*==\s/.test(L) || /^\s*#slide\(/.test(L)) cur.hasSlide = true;
+      for (const ch of L) {
+        if (ch === '[') depth++;
+        else if (ch === ']') depth--;
+      }
+      if (depth <= 0) { cur.endLine = i; letBlocks.push(cur); cur = null; depth = 0; }
+    }
   }
+
+  const slideLetNames = letBlocks.filter(b => b.hasSlide).map(b => b.name);
+  const slideLetRe = slideLetNames.length
+    ? new RegExp('^#(' + slideLetNames.map(escapeRegex).join('|') + ')\\b')
+    : null;
+
+  function inLet(line) {
+    return letBlocks.some(b => line >= b.startLine && line <= b.endLine);
+  }
+
+  // Pass 2: count slide-producing lines outside any let-block
+  const slideLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (inLet(i)) continue;
+    const L = lines[i];
+    if (/^==\s/.test(L) || /^#slide\(/.test(L) || (slideLetRe && slideLetRe.test(L))) {
+      slideLines.push(i);
+    }
+  }
+  return { slideLines, slideLetNames };
 }
 
-async function jumpPreviewTo(page) {
-  const target = page + getConfig().pageOffset;
-  if (target === lastSentPage) {
-    log('skip', { page, target, reason: 'unchanged' });
+function getSlideMap(doc) {
+  const fsPath = doc.uri.fsPath;
+  const cached = slideMapCache.get(fsPath);
+  if (cached && cached.version === doc.version) return cached;
+  const parsed = parseSlideMap(doc.getText());
+  const entry = { version: doc.version, slideLines: parsed.slideLines, slideLetNames: parsed.slideLetNames };
+  slideMapCache.set(fsPath, entry);
+  log('parsed', fsPath, `(${parsed.slideLines.length} slides; let-slides: ${parsed.slideLetNames.join(',') || 'none'})`);
+  return entry;
+}
+
+// ---- File discovery --------------------------------------------------------
+
+async function resolveTypstUri(markdownDoc) {
+  const cfg = getConfig();
+  if (cfg.typstFile) {
+    const p = path.isAbsolute(cfg.typstFile)
+      ? cfg.typstFile
+      : path.join(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '', cfg.typstFile);
+    if (fs.existsSync(p)) return vscode.Uri.file(p);
+  }
+  // Auto-detect: any .typ file in the same folder as the markdown
+  const dir = path.dirname(markdownDoc.uri.fsPath);
+  let entries;
+  try { entries = fs.readdirSync(dir); } catch { return null; }
+  const candidates = entries.filter(f => f.endsWith('.typ')).map(f => path.join(dir, f));
+  if (candidates.length === 0) return null;
+  // Prefer main.typ if present
+  const main = candidates.find(f => path.basename(f) === 'main.typ');
+  return vscode.Uri.file(main || candidates[0]);
+}
+
+async function ensureTypstEditor(uri) {
+  const fsPath = uri.fsPath;
+  const visible = vscode.window.visibleTextEditors.find(
+    e => e.document.uri.fsPath === fsPath
+  );
+  if (visible) return visible;
+  const doc = await vscode.workspace.openTextDocument(uri);
+  return vscode.window.showTextDocument(doc, {
+    viewColumn: vscode.ViewColumn.Beside,
+    preserveFocus: true,
+    preview: false,
+  });
+}
+
+// ---- Sync ------------------------------------------------------------------
+
+function findSlideNumber(document, line) {
+  const re = new RegExp(getConfig().headingPattern);
+  for (let i = line; i >= 0; i--) {
+    const m = document.lineAt(i).text.match(re);
+    if (m) return parseInt(m[1], 10);
+  }
+  return null;
+}
+
+async function jumpToSlide(slide) {
+  if (slide === lastSentSlide) {
+    log('skip', { slide, reason: 'unchanged' });
     return;
   }
-  lastSentPage = target;
-  setStatus(`slide ${page}`, `Last sync: slide ${page} (page ${target})`);
-  log('jump', { page, target });
-  try {
-    await vscode.commands.executeCommand('typst-preview.revealDocument', {
-      position: { page: target, x: 0, y: 0 },
-    });
-    log('jump ok');
-  } catch (err) {
-    const msg = err && err.message ? err.message : String(err);
-    log('jump error', msg);
-    setStatus('error', `revealDocument failed: ${msg}`);
+  const md = vscode.window.activeTextEditor?.document;
+  if (!md) { log('skip', 'no active doc'); return; }
+  const typUri = await resolveTypstUri(md);
+  if (!typUri) {
+    setStatus('no .typ', 'No .typ file found alongside this markdown');
+    log('no typst file alongside', md.uri.fsPath);
+    return;
   }
+  const editor = await ensureTypstEditor(typUri);
+  const map = getSlideMap(editor.document);
+  if (slide < 1 || slide > map.slideLines.length) {
+    log('out of range', { slide, total: map.slideLines.length });
+    setStatus(`slide ${slide}?`, `Slide ${slide} not found in ${path.basename(typUri.fsPath)} (only ${map.slideLines.length} slides)`);
+    return;
+  }
+  const targetLine = map.slideLines[slide - 1];
+  const pos = new vscode.Position(targetLine, 0);
+  editor.selection = new vscode.Selection(pos, pos);
+  editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+  lastSentSlide = slide;
+  setStatus(`slide ${slide}`, `→ ${path.basename(typUri.fsPath)}:${targetLine + 1}`);
+  log('jump', { slide, line: targetLine });
 }
 
 function syncFromEditor(editor, source) {
-  if (!editor) { log('skip', source, 'no editor'); return; }
-  if (editor.document.languageId !== 'markdown') {
-    log('skip', source, 'lang=' + editor.document.languageId);
-    return;
-  }
-  const line = editor.selection.active.line;
-  const page = findSlideNumber(editor.document, line);
-  if (page == null) {
-    log('skip', source, 'no slide heading above line ' + line);
+  if (!editor) return;
+  if (editor.document.languageId !== 'markdown') return;
+  const slide = findSlideNumber(editor.document, editor.selection.active.line);
+  if (slide == null) {
     setStatus('idle', 'No `## N.` heading above cursor');
     return;
   }
-  log('detected', { source, line, page });
-  jumpPreviewTo(page);
+  log('detected', { source, line: editor.selection.active.line, slide });
+  jumpToSlide(slide);
 }
 
 function onCursorMoved(e) {
-  if (!getConfig().autoSync) {
-    log('cursor', 'auto-sync off');
-    return;
-  }
+  if (!getConfig().autoSync) return;
   if (e.textEditor.document.languageId !== 'markdown') return;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => syncFromEditor(e.textEditor, 'cursor'), getConfig().debounceMs);
 }
 
+// ---- Diagnostics -----------------------------------------------------------
+
 async function showDiagnostics() {
   output.show(true);
   log('--- diagnostics ---');
   const cmds = await vscode.commands.getCommands(true);
-  log('typst-preview.revealDocument registered:', cmds.includes('typst-preview.revealDocument'));
-  log('tinymist.doInspectPreviewState registered:', cmds.includes('tinymist.doInspectPreviewState'));
-  const active = await isPreviewActive();
-  log('preview tasks active:', active === null ? 'unknown (cmd missing)' : active);
+  log('typst-preview.revealDocument:', cmds.includes('typst-preview.revealDocument'));
+  log('tinymist.doInspectPreviewState:', cmds.includes('tinymist.doInspectPreviewState'));
+  try {
+    const state = await vscode.commands.executeCommand('tinymist.doInspectPreviewState');
+    log('preview tasks:', state?.tasks?.length ?? 'unknown');
+  } catch (e) { log('inspect preview failed', e.message || e); }
+
   const ed = vscode.window.activeTextEditor;
   log('active editor:', ed ? `${ed.document.languageId} ${ed.document.uri.fsPath}` : 'none');
-  if (ed && ed.document.languageId === 'markdown') {
-    const page = findSlideNumber(ed.document, ed.selection.active.line);
-    log('page detected from cursor:', page);
+  if (ed?.document.languageId === 'markdown') {
+    const slide = findSlideNumber(ed.document, ed.selection.active.line);
+    log('cursor → slide', slide);
+    const typUri = await resolveTypstUri(ed.document);
+    log('resolved .typ:', typUri ? typUri.fsPath : 'NONE');
+    if (typUri) {
+      const doc = await vscode.workspace.openTextDocument(typUri);
+      const map = getSlideMap(doc);
+      log('total slides:', map.slideLines.length);
+      log('first 5 slide lines (1-based):', map.slideLines.slice(0, 5).map(l => l + 1));
+      if (slide != null) {
+        const tline = map.slideLines[slide - 1];
+        log(`slide ${slide} → line`, tline != null ? tline + 1 : 'OUT OF RANGE');
+      }
+    }
+  }
+  const previewSync = vscode.workspace.getConfiguration('typst-preview').get('scrollSync');
+  log('typst-preview.scrollSync =', previewSync);
+  if (previewSync && previewSync !== 'onSelectionChange') {
+    log('!! recommend setting `typst-preview.scrollSync` to `onSelectionChange` for programmatic cursor sync');
   }
   log('config:', getConfig());
   log('--- end diagnostics ---');
 }
+
+// ---- Activation ------------------------------------------------------------
 
 function activate(context) {
   output = vscode.window.createOutputChannel('Typst Script Sync');
   log('activated');
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = 'typstScriptSync.syncNow';
-  setStatus('ready', 'Typst Script Sync — click to force sync');
+  setStatus('ready');
 
   context.subscriptions.push(
     output,
     statusBar,
     vscode.window.onDidChangeTextEditorSelection(onCursorMoved),
+    vscode.workspace.onDidChangeTextDocument(e => {
+      if (e.document.languageId === 'typst') slideMapCache.delete(e.document.uri.fsPath);
+    }),
     vscode.commands.registerCommand('typstScriptSync.syncNow', () => {
-      lastSentPage = -1;
+      lastSentSlide = -1;
       syncFromEditor(vscode.window.activeTextEditor, 'manual');
     }),
     vscode.commands.registerCommand('typstScriptSync.toggle', async () => {
@@ -143,4 +279,4 @@ function deactivate() {
   if (debounceTimer) clearTimeout(debounceTimer);
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, parseSlideMap };

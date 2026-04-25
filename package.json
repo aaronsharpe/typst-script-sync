@@ -46,10 +46,10 @@
           "default": "^#{1,6}\\s+(\\d+)\\.",
           "description": "Regex matching markdown headings that carry a slide number in capture group 1."
         },
-        "typstScriptSync.pageOffset": {
-          "type": "number",
-          "default": 0,
-          "description": "Add this offset to N before scrolling. Use -1 if your Tinymist build treats `page` as 0-based."
+        "typstScriptSync.typstFile": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the .typ slide deck (absolute or relative to the workspace folder). If blank, auto-detects a .typ file in the same folder as the markdown."
         }
       }
     }
