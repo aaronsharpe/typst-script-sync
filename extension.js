@@ -5,7 +5,9 @@ const fs = require('fs');
 let output;
 let statusBar;
 let debounceTimer = null;
-let lastSentSlide = -1;
+let lastSentSlide = -1;       // last slide we drove the .typ cursor to
+let lastSyncedMdSlide = -1;   // last slide we drove the markdown cursor to
+let suppressUntil = 0;        // ignore selection events until this timestamp (ms)
 const slideMapCache = new Map(); // fsPath → { version, slideLines }
 
 function log(...parts) {
@@ -194,11 +196,71 @@ async function jumpToSlide(slide) {
   }
   const targetLine = map.slideLines[slide - 1];
   const pos = new vscode.Position(targetLine, 0);
+  suppressUntil = Date.now() + 400; // ignore the echo from this programmatic move
   editor.selection = new vscode.Selection(pos, pos);
   editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
   lastSentSlide = slide;
   setStatus(`slide ${slide}`, `→ ${path.basename(typUri.fsPath)}:${targetLine + 1}`);
   log('cursor', { slide, line: targetLine });
+}
+
+// Reverse direction: cursor moved in main.typ → set markdown cursor at the
+// matching `## N.` heading.
+function findScriptHeadingLine(doc, slide) {
+  const re = new RegExp(getConfig().headingPattern);
+  for (let i = 0; i < doc.lineCount; i++) {
+    const m = doc.lineAt(i).text.match(re);
+    if (m && parseInt(m[1], 10) === slide) return i;
+  }
+  return null;
+}
+
+async function findMarkdownEditor(typUri) {
+  const dir = path.dirname(typUri.fsPath);
+  // Prefer a visible markdown editor in the same workspace folder
+  const visible = vscode.window.visibleTextEditors.find(
+    e => e.document.languageId === 'markdown'
+      && e.document.uri.scheme === 'file'
+      && path.dirname(e.document.uri.fsPath) === dir
+  );
+  if (visible) return visible;
+  // Fallback: pick any markdown file alongside the .typ
+  let entries;
+  try { entries = fs.readdirSync(dir); } catch { return null; }
+  const md = entries.find(f => f.endsWith('.md'));
+  if (!md) return null;
+  const doc = await vscode.workspace.openTextDocument(path.join(dir, md));
+  return vscode.window.showTextDocument(doc, {
+    viewColumn: vscode.ViewColumn.Beside,
+    preserveFocus: true,
+    preview: false,
+  });
+}
+
+async function syncMarkdownToTypstCursor(typEditor) {
+  const map = getSlideMap(typEditor.document);
+  const cursorLine = typEditor.selection.active.line;
+  // Find the largest slide line ≤ cursorLine
+  let slide = -1;
+  for (let i = 0; i < map.slideLines.length; i++) {
+    if (map.slideLines[i] <= cursorLine) slide = i + 1; else break;
+  }
+  if (slide < 1) { log('typ→md: cursor before first slide'); return; }
+  if (slide === lastSyncedMdSlide) { log('typ→md skip', { slide, reason: 'unchanged' }); return; }
+
+  const typUri = typEditor.document.uri;
+  const mdEditor = await findMarkdownEditor(typUri);
+  if (!mdEditor) { log('typ→md: no .md editor found'); return; }
+  const headingLine = findScriptHeadingLine(mdEditor.document, slide);
+  if (headingLine == null) { log('typ→md: no `## N.` for slide', slide); return; }
+
+  const pos = new vscode.Position(headingLine, 0);
+  suppressUntil = Date.now() + 400; // ignore the echo
+  mdEditor.selection = new vscode.Selection(pos, pos);
+  mdEditor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+  lastSyncedMdSlide = slide;
+  setStatus(`slide ${slide}`, `← ${path.basename(typUri.fsPath)}:${cursorLine + 1}`);
+  log('typ→md', { slide, mdLine: headingLine });
 }
 
 function syncFromEditor(editor, source) {
@@ -216,13 +278,17 @@ function syncFromEditor(editor, source) {
 function onCursorMoved(e) {
   // Skip non-file editors (output channels, etc.) — they flood and feedback-loop
   if (e.textEditor.document.uri.scheme !== 'file') return;
+  if (Date.now() < suppressUntil) return; // ignore programmatic-move echoes
   const lang = e.textEditor.document.languageId;
   const file = path.basename(e.textEditor.document.uri.fsPath || '');
   log('selection', { lang, file, line: e.textEditor.selection.active.line, kind: e.kind });
   if (!getConfig().autoSync) { log('  → autoSync off'); return; }
-  if (lang !== 'markdown') { log('  → not markdown'); return; }
   if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => syncFromEditor(e.textEditor, 'cursor'), getConfig().debounceMs);
+  if (lang === 'markdown') {
+    debounceTimer = setTimeout(() => syncFromEditor(e.textEditor, 'cursor'), getConfig().debounceMs);
+  } else if (lang === 'typst') {
+    debounceTimer = setTimeout(() => syncMarkdownToTypstCursor(e.textEditor), getConfig().debounceMs);
+  }
 }
 
 // ---- Diagnostics -----------------------------------------------------------
