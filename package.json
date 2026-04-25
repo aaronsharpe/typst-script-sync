@@ -1,0 +1,48 @@
+{
+  "name": "typst-script-sync",
+  "displayName": "Typst Script Sync",
+  "description": "Sync a markdown speaker-script with a Typst slide preview by mapping `## N.` headings to slide N.",
+  "version": "0.0.1",
+  "publisher": "aaronsharpe",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": [
+    "onLanguage:markdown"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "typstScriptSync.syncNow",
+        "title": "Typst Script Sync: Sync preview to current heading"
+      },
+      {
+        "command": "typstScriptSync.toggle",
+        "title": "Typst Script Sync: Toggle auto-sync on cursor move"
+      }
+    ],
+    "configuration": {
+      "title": "Typst Script Sync",
+      "properties": {
+        "typstScriptSync.autoSync": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically scroll the Typst preview as the cursor moves through the markdown script."
+        },
+        "typstScriptSync.debounceMs": {
+          "type": "number",
+          "default": 150,
+          "description": "Debounce delay (ms) between cursor moves and preview scrolls."
+        },
+        "typstScriptSync.headingPattern": {
+          "type": "string",
+          "default": "^#{1,6}\\s+(\\d+)\\.",
+          "description": "Regex matching markdown headings that carry a slide number in capture group 1."
+        }
+      }
+    }
+  }
+}
