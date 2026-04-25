@@ -214,8 +214,11 @@ function syncFromEditor(editor, source) {
 }
 
 function onCursorMoved(e) {
-  if (!getConfig().autoSync) return;
-  if (e.textEditor.document.languageId !== 'markdown') return;
+  const lang = e.textEditor.document.languageId;
+  const file = path.basename(e.textEditor.document.uri.fsPath || '');
+  log('selection', { lang, file, line: e.textEditor.selection.active.line, kind: e.kind });
+  if (!getConfig().autoSync) { log('  → autoSync off'); return; }
+  if (lang !== 'markdown') { log('  → not markdown'); return; }
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => syncFromEditor(e.textEditor, 'cursor'), getConfig().debounceMs);
 }
