@@ -1,47 +1,80 @@
 # typst-script-sync
 
-A tiny VSCode extension that scrolls a Typst slide preview as you move the
-cursor through a markdown speaker-script. Convention: any markdown heading
-formatted `## N. ...` is treated as "this section is the script for slide N",
-and the Typst preview is jumped to PDF page `N` (1-based).
+A small VSCode extension that keeps a markdown speaker-script, a Typst slide
+deck, and the Tinymist live preview in sync as you scroll, click, or move
+the cursor in any of them.
+
+## What it does
+
+Convention: any markdown heading formatted `## N. ...` is the script section
+for slide `N` (1-based, in PDF page order). Skipped numbers are fine — they
+correspond to slides you don't script (title slide, outline slides,
+divider slides).
+
+Then, with `script.md`, `main.typ`, and the Tinymist preview all open:
+
+- **Cursor in `script.md`** → Tinymist preview jumps to slide `N`, and the
+  cursor in `main.typ` jumps to the matching `==` heading.
+- **Cursor in `main.typ`** → markdown cursor jumps to the matching `## N.`
+  heading.
+- **Scrolling the rendered markdown preview** (`Ctrl+K V`) → drives the
+  markdown editor's viewport, which drives the Typst preview and `main.typ`
+  cursor.
+- **Clicking the slide title in `main.typ`** → Tinymist's own native sync
+  scrolls the preview (this is built-in to Tinymist, not us).
+
+## Slide map
+
+The extension parses your `.typ` file to count slide-producing constructs,
+in this order, skipping let-block bodies:
+
+- `^==\s` headings
+- `^#slide(` calls
+- `^#NAME\b` references where `NAME` is a `#let NAME = [ ... ]` whose body
+  contains a `==` or `#slide(` (e.g. Touying-style `#outline-slide`).
+
+Slide `N` corresponds to the `Nth` such construct.
+
+If your deck uses `config-common(handout: true)` (one PDF page per slide),
+slide-number == page-number == `## N.` in the script. If you use multiple
+subslides per slide via `#pause`, sync will jump to the first subslide of
+each slide.
 
 ## Requirements
 
-- Tinymist VSCode extension installed (provides the `typst-preview.revealDocument` command).
-- The Typst preview is open and pinned to your slide `.typ` file (e.g. `main.typ`).
-- Your slide deck uses `handout: true` (or otherwise renders one PDF page per slide), so that slide-number == page-number.
-
-## Usage
-
-1. Open a folder containing `main.typ` and `script.md`.
-2. Start the Typst preview on `main.typ` (`Tinymist: Preview the current document`).
-3. Open `script.md` side-by-side. Move the cursor — preview follows.
-
-Number your script headings to match slide order:
-
-```markdown
-## 2. Bottom line
-- ...
-## 4. Bandstructure engineering with moirés
-- ...
-```
-
-Skipped numbers (1, 3, 6, ...) are fine — they correspond to slides you don't
-script (title slide, outline slides, divider slides).
+- The [Tinymist](https://marketplace.visualstudio.com/items?itemName=myriad-dreamin.tinymist)
+  VSCode extension installed and a Typst preview open on your slide deck.
+- Slide deck rendered as one PDF page per slide.
 
 ## Settings
 
-- `typstScriptSync.autoSync` (default `true`) — scroll on every cursor move.
-- `typstScriptSync.debounceMs` (default `150`) — debounce window.
-- `typstScriptSync.headingPattern` (default `^#{1,6}\s+(\d+)\.`) — regex; capture group 1 is the slide number.
+| Setting | Default | Notes |
+|---|---|---|
+| `typstScriptSync.autoSync` | `true` | Master switch. |
+| `typstScriptSync.debounceMs` | `150` | Bump if rapid scrolling thrashes. |
+| `typstScriptSync.headingPattern` | `^#{1,6}\s+(\d+)\.` | Capture group 1 is the slide number. |
+| `typstScriptSync.typstFile` | `""` | Override; otherwise auto-detects a `.typ` next to the markdown. |
+| `typstScriptSync.verbose` | `false` | Per-event logging in the output channel. |
 
 ## Commands
 
 - **Typst Script Sync: Sync preview to current heading** — manual one-shot.
-- **Typst Script Sync: Toggle auto-sync on cursor move** — flip `autoSync`.
+- **Typst Script Sync: Toggle auto-sync on cursor move**.
+- **Typst Script Sync: Show diagnostics** — prints active preview tasks,
+  resolved `.typ`, parsed slide map, current settings.
 
-## Status
+## Install
 
-MVP: markdown → preview only. Reverse direction (Typst cursor → markdown) is
-already covered natively by Tinymist for source→preview; preview→markdown or
-Typst→markdown is not yet implemented.
+From a packaged `.vsix`:
+
+```sh
+npx @vscode/vsce package
+code --install-extension typst-script-sync-*.vsix
+```
+
+Or run from source: open this folder in VSCode and press `F5` (uses the
+`Run Extension` launch config in `.vscode/launch.json`).
+
+## License
+
+MIT
