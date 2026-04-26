@@ -68,7 +68,12 @@ each slide.
 From a packaged `.vsix`:
 
 ```sh
+# Standard route (needs Node 20+):
 npx @vscode/vsce package
+
+# Or, on older Node, use the bundled fallback packager:
+python3 build-vsix.py
+
 code --install-extension typst-script-sync-*.vsix
 ```
 
